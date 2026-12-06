@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no">
+    <title>Jumpman</title>
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none;
+                   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; background: #2a1e3f; }
+      #unity-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: #2a1e3f; touch-action: none; }
+      #loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+                 font-family: "PingFang TC", "Microsoft JhengHei", sans-serif; color: #fff; background: linear-gradient(#3b2a5c, #c75b84); }
+      #loading .xi { width: 84px; height: 84px; border-radius: 50%; background: #d7263d; border: 5px solid #f0b850; color: #f0b850;
+                     font-size: 52px; line-height: 84px; text-align: center; font-weight: bold; }
+      #bar { width: min(60vw, 320px); height: 12px; border-radius: 6px; background: rgba(255,255,255,0.3); overflow: hidden; }
+      #bar-fill { width: 0%; height: 100%; background: #f0b850; transition: width 0.2s; }
+      #error { display: none; position: absolute; left: 10px; right: 10px; bottom: 10px; padding: 10px; border-radius: 8px;
+               background: #e5484d; color: #fff; font: 14px sans-serif; }
+    </style>
+  </head>
+  <body>
+    <canvas id="unity-canvas" tabindex="-1"></canvas>
+    <div id="loading"><div class="xi">囍</div><div id="bar"><div id="bar-fill"></div></div><div id="pct">Loading… 0%</div></div>
+    <div id="error"></div>
+    <script>
+      // Swipes belong to the game: never let the browser scroll / rubber-band the page.
+      document.addEventListener("touchmove", function (e) { e.preventDefault(); }, { passive: false });
+
+      // iOS suspends (or "interrupts") Web Audio while the page is in the background and does not resume it by itself,
+      // which leaves the game silent after coming back. Keep the AudioContexts Unity creates so they can be woken up again.
+      var audioCtxs = [];
+      ["AudioContext", "webkitAudioContext"].forEach(function (n) {
+        var C = window[n];
+        if (!C) return;
+        var Wrapped = function (opts) { var c = opts === undefined ? new C() : new C(opts); audioCtxs.push(c); return c; };
+        Wrapped.prototype = C.prototype;
+        window[n] = Wrapped;
+      });
+      function wakeAudio() {
+        audioCtxs.forEach(function (c) { if (c.state !== "running" && c.state !== "closed") c.resume().catch(function () { }); });
+      }
+      // Called by the wedding page when it comes back; iOS may only allow it on a tap, so every tap in the game tries again
+      window.callUnityWakeAudio = wakeAudio;
+      document.addEventListener("visibilitychange", function () { if (!document.hidden) wakeAudio(); });
+      ["touchend", "pointerup", "keydown"].forEach(function (e) { document.addEventListener(e, wakeAudio, true); });
+
+      var unityInstance = null;
+      var pendingBgm = null;   // "start" / "stop" requested by the parent page before Unity finished loading
+
+      // Called by the wedding web page (parent) when entering / leaving full screen.
+      window.callUnityStartBGM = function () {
+        if (unityInstance) unityInstance.SendMessage("WeddingGame", "WebStartBGM");
+        else pendingBgm = "start";
+      };
+      // Called by the wedding web page so the game uses the page's language (zh-Hant / en / ja).
+      var pendingLang = null;
+      window.callUnitySetLanguage = function (code) {
+        if (unityInstance) unityInstance.SendMessage("WeddingGame", "WebSetLanguage", code);
+        else pendingLang = code;
+      };
+      window.callUnityStopBGM = function () {
+        if (unityInstance) unityInstance.SendMessage("WeddingGame", "WebStopBGM");
+        else pendingBgm = "stop";
+      };
+
+      var buildUrl = "Build";
+      var config = {
+        dataUrl: buildUrl + "/0b6d045ec0f9be8b9929ef83c13a3c79.data.unityweb",
+        frameworkUrl: buildUrl + "/baf89bb55479f7c842302f7bdeaa7d45.framework.js.unityweb",
+        codeUrl: buildUrl + "/471e8ba81d0a2d520dff9f6907884687.wasm.unityweb",
+        streamingAssetsUrl: "StreamingAssets",
+        // File names are content hashes (a new build = new names), so cached copies never need re-checking:
+        // repeat visits start straight from the browser's IndexedDB cache without touching the network.
+        cacheControl: function (url) { return /\.unityweb$/.test(url) ? "immutable" : "no-store"; },
+        companyName: "DefaultCompany",
+        productName: "Jumpman",
+        productVersion: "0.1",
+        showBanner: function (msg, type) {
+          if (type !== "error") { console.warn(msg); return; }
+          var e = document.getElementById("error"); e.style.display = "block"; e.textContent = msg;
+        },
+      };
+      // Phones: keep the render resolution reasonable for performance.
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+
+      var script = document.createElement("script");
+      script.src = buildUrl + "/5336a4b2c43054286fd70b1faa467eee.loader.js?v=" + Date.now();  // never use a stale cached loader
+      script.onload = function () {
+        createUnityInstance(document.querySelector("#unity-canvas"), config, function (p) {
+          document.getElementById("bar-fill").style.width = (100 * p) + "%";
+          document.getElementById("pct").textContent = "Loading… " + Math.round(100 * p) + "%";
+        }).then(function (instance) {
+          unityInstance = instance;
+          document.getElementById("loading").style.display = "none";
+          if (pendingBgm === "start") window.callUnityStartBGM();
+          if (pendingBgm === "stop") window.callUnityStopBGM();
+          if (pendingLang) window.callUnitySetLanguage(pendingLang);
+          // Opened on its own (not in the wedding page's iframe): nobody will call callUnityStartBGM, so show the game right away.
+          if (window.parent === window) instance.SendMessage("WeddingGame", "WebStandalone");
+        }).catch(function (message) {
+          var e = document.getElementById("error"); e.style.display = "block"; e.textContent = message;
+        });
+      };
+      document.body.appendChild(script);
+    </script>
+  </body>
+</html>
